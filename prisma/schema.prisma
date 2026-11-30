@@ -1,0 +1,226 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PUBLISHED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  profile            UserProfile?
+  appointmentTypes   AppointmentType[]
+  availabilityRules  AvailabilityRule[]
+  availabilityBreaks AvailabilityBreak[]
+  unavailableDates   UnavailableDate[]
+  hostedBookings     Booking[]
+
+  @@map("users")
+}
+
+model UserProfile {
+  id               String   @id @default(cuid())
+  userId           String   @unique @map("user_id")
+  fullName         String   @map("full_name")
+  username         String   @unique
+  profileImage     String?  @map("profile_image")
+  bio              String?  @db.Text
+  timeZone         String   @default("UTC") @map("time_zone")
+  bufferMinutes    Int      @default(10) @map("buffer_minutes")
+  minNoticeMinutes Int      @default(60) @map("min_notice_minutes")
+  maxAdvanceDays   Int      @default(30) @map("max_advance_days")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([username])
+  @@map("user_profiles")
+}
+
+model AppointmentType {
+  id              String   @id @default(cuid())
+  hostId          String   @map("host_id")
+  title           String
+  slug            String
+  description     String?  @db.Text
+  durationMinutes Int      @map("duration_minutes")
+  location        String
+  color           String   @default("#2563EB")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  host     User      @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@unique([hostId, slug])
+  @@index([hostId, isActive])
+  @@map("appointment_types")
+}
+
+model AvailabilityRule {
+  id        String   @id @default(cuid())
+  hostId    String   @map("host_id")
+  dayOfWeek Int      @map("day_of_week") // 0 = Sunday .. 6 = Saturday
+  isEnabled Boolean  @default(true) @map("is_enabled")
+  startTime String   @map("start_time") // HH:mm in host timezone
+  endTime   String   @map("end_time") // HH:mm in host timezone
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  host User @relation(fields: [hostId], references: [id], onDelete: Cascade)
+
+  @@unique([hostId, dayOfWeek])
+  @@index([hostId, isEnabled])
+  @@map("availability_rules")
+}
+
+model AvailabilityBreak {
+  id        String   @id @default(cuid())
+  hostId    String   @map("host_id")
+  dayOfWeek Int?     @map("day_of_week") // null = applies to every enabled weekday
+  label     String   @default("Break")
+  startTime String   @map("start_time") // HH:mm in host timezone
+  endTime   String   @map("end_time") // HH:mm in host timezone
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  host User @relation(fields: [hostId], references: [id], onDelete: Cascade)
+
+  @@index([hostId, dayOfWeek])
+  @@map("availability_breaks")
+}
+
+model UnavailableDate {
+  id        String   @id @default(cuid())
+  hostId    String   @map("host_id")
+  date      String // YYYY-MM-DD in host timezone
+  reason    String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  host User @relation(fields: [hostId], references: [id], onDelete: Cascade)
+
+  @@unique([hostId, date])
+  @@index([hostId, date])
+  @@map("unavailable_dates")
+}
+
+model Booking {
+  id                 String        @id @default(cuid())
+  hostId             String        @map("host_id")
+  appointmentTypeId  String        @map("appointment_type_id")
+  guestName          String        @map("guest_name")
+  guestEmail         String        @map("guest_email")
+  guestNotes         String?       @map("guest_notes") @db.Text
+  guestTimeZone      String        @default("UTC") @map("guest_time_zone")
+  hostTimeZone       String        @default("UTC") @map("host_time_zone")
+  startTime          DateTime      @map("start_time") @db.Timestamptz(3)
+  endTime            DateTime      @map("end_time") @db.Timestamptz(3)
+  status             BookingStatus @default(CONFIRMED)
+  cancellationReason String?       @map("cancellation_reason")
+  idempotencyKey     String?       @unique @map("idempotency_key")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  host            User              @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  appointmentType AppointmentType   @relation(fields: [appointmentTypeId], references: [id], onDelete: Restrict)
+  history         BookingHistory[]
+  notifications   NotificationLog[]
+
+  @@index([hostId, startTime, endTime])
+  @@index([hostId, status])
+  @@index([guestEmail])
+  @@map("bookings")
+}
+
+model BookingHistory {
+  id             String         @id @default(cuid())
+  bookingId      String         @map("booking_id")
+  previousStatus BookingStatus? @map("previous_status")
+  newStatus      BookingStatus  @map("new_status")
+  changedBy      String         @map("changed_by")
+  reason         String?        @db.Text
+  metadata       Json?
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_history")
+}
+
+model NotificationLog {
+  id             String             @id @default(cuid())
+  bookingId      String             @map("booking_id")
+  eventId        String             @unique @map("event_id")
+  eventType      String             @map("event_type")
+  recipientEmail String             @map("recipient_email")
+  channel        String             @default("EMAIL")
+  status         NotificationStatus @default(PENDING)
+  subject        String
+  bodyPreview    String             @map("body_preview") @db.Text
+  attempts       Int                @default(0)
+  errorMessage   String?            @map("error_message") @db.Text
+  sentAt         DateTime?          @map("sent_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([status])
+  @@map("notification_logs")
+}
+
+model OutboxEvent {
+  id            String       @id @default(cuid())
+  eventId       String       @unique @map("event_id")
+  aggregateType String       @map("aggregate_type")
+  aggregateId   String       @map("aggregate_id")
+  topic         String
+  eventType     String       @map("event_type")
+  eventVersion  Int          @default(1) @map("event_version")
+  payload       Json
+  status        OutboxStatus @default(PENDING)
+  retryCount    Int          @default(0) @map("retry_count")
+  maxRetries    Int          @default(5) @map("max_retries")
+  nextRetryAt   DateTime     @default(now()) @map("next_retry_at")
+  lockedAt      DateTime?    @map("locked_at")
+  lockedBy      String?      @map("locked_by")
+  publishedAt   DateTime?    @map("published_at")
+  lastError     String?      @map("last_error") @db.Text
+  createdAt     DateTime     @default(now()) @map("created_at")
+  updatedAt     DateTime     @updatedAt @map("updated_at")
+
+  @@index([status, nextRetryAt])
+  @@index([aggregateId])
+  @@map("outbox_events")
+}
